@@ -19,6 +19,8 @@ pub enum NtStringError {
         /// Numeric value of the unpaired surrogate
         unpaired_surrogate: u16,
     },
+    /// Insufficient memory while allocating.
+    InsufficientMemory,
 }
 
 impl From<widestring::error::DecodeUtf16Error> for NtStringError {

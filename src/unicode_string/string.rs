@@ -47,7 +47,7 @@ impl NtUnicodeString {
     }
 
     fn layout(&self) -> Layout {
-        Layout::array::<u16>(self.capacity_in_elements()).unwrap()
+        layout_for_capacity(self.raw.maximum_length)
     }
 
     /// Creates an [`NtUnicodeString`] from an existing [`u16`] string buffer without a terminating NUL character.
@@ -91,7 +91,7 @@ impl NtUnicodeString {
     /// Appends the given [`char`] to the end of this string.
     ///
     /// Returns an [`NtStringError::BufferSizeExceedsU16`] error if the resulting string would exceed
-    /// 65532 bytes.
+    /// 65532 bytes or [`NtStringError::InsufficientMemory`] if memory allocation fails.
     /// This is due to the fact that a `UNICODE_STRING` internally uses a 16-bit field to store the length.
     /// Additionally, this function allocates one more character for NUL termination of the internal
     /// buffer.
@@ -129,7 +129,7 @@ impl NtUnicodeString {
     /// Appends the given string slice to the end of this string.
     ///
     /// Returns an [`NtStringError::BufferSizeExceedsU16`] error if the resulting string would exceed
-    /// 65532 bytes.
+    /// 65532 bytes or [`NtStringError::InsufficientMemory`] if memory allocation fails.
     /// This is due to the fact that a `UNICODE_STRING` internally uses a 16-bit field to store the length.
     /// Additionally, this function allocates one more character for NUL termination of the internal
     /// buffer.
@@ -177,7 +177,7 @@ impl NtUnicodeString {
     /// The string is expected to consist of valid UTF-16 characters.
     ///
     /// Returns an [`NtStringError::BufferSizeExceedsU16`] error if the resulting string would exceed
-    /// 65532 bytes.
+    /// 65532 bytes or [`NtStringError::InsufficientMemory`] if memory allocation fails.
     /// This is due to the fact that a `UNICODE_STRING` internally uses a 16-bit field to store the length.
     /// Additionally, this function allocates one more character for NUL termination of the internal
     /// buffer.
@@ -235,7 +235,7 @@ impl NtUnicodeString {
     /// As a consequence, this function has *O*(*n*) complexity.
     ///
     /// Returns an [`NtStringError::BufferSizeExceedsU16`] error if the resulting string would exceed
-    /// 65532 bytes.
+    /// 65532 bytes or [`NtStringError::InsufficientMemory`] if memory allocation fails.
     /// This is due to the fact that a `UNICODE_STRING` internally uses a 16-bit field to store the length.
     /// Additionally, this function allocates one more character for NUL termination of the internal
     /// buffer.
@@ -258,7 +258,7 @@ impl NtUnicodeString {
     /// Appends the given [`U16CStr`] to the end of this string.
     ///
     /// Returns an [`NtStringError::BufferSizeExceedsU16`] error if the resulting string would exceed
-    /// 65532 bytes.
+    /// 65532 bytes or [`NtStringError::InsufficientMemory`] if memory allocation fails.
     /// This is due to the fact that a `UNICODE_STRING` internally uses a 16-bit field to store the length.
     /// Additionally, this function allocates one more character for NUL termination of the internal
     /// buffer.
@@ -274,7 +274,7 @@ impl NtUnicodeString {
     /// Appends the given [`U16Str`] to the end of this string.
     ///
     /// Returns an [`NtStringError::BufferSizeExceedsU16`] error if the resulting string would exceed
-    /// 65532 bytes.
+    /// 65532 bytes or [`NtStringError::InsufficientMemory`] if memory allocation fails.
     /// This is due to the fact that a `UNICODE_STRING` internally uses a 16-bit field to store the length.
     /// Additionally, this function allocates one more character for NUL termination of the internal
     /// buffer.
@@ -290,7 +290,7 @@ impl NtUnicodeString {
     /// Reserves capacity for `additional` bytes more than the current length.
     ///
     /// Returns an [`NtStringError::BufferSizeExceedsU16`] error if the resulting capacity would exceed
-    /// 65535 bytes.
+    /// 65535 bytes or [`NtStringError::InsufficientMemory`] if the allocation fails.
     ///
     /// Note that every UTF-16 character consumes 2 or 4 bytes.
     pub fn try_reserve(&mut self, additional: u16) -> Result<()> {
@@ -304,22 +304,15 @@ impl NtUnicodeString {
             .ok_or(NtStringError::BufferSizeExceedsU16)?;
 
         if self.raw.buffer.is_null() {
-            self.raw.maximum_length = new_capacity;
-            let new_layout = self.layout();
+            let buffer = allocate(new_capacity)?;
 
-            self.raw.buffer = unsafe { alloc::alloc(new_layout) } as *mut u16;
+            self.raw.maximum_length = new_capacity;
+            self.raw.buffer = buffer;
         } else {
-            let old_layout = self.layout();
-
-            self.raw.buffer = unsafe {
-                alloc::realloc(
-                    self.raw.buffer as *mut u8,
-                    old_layout,
-                    usize::from(new_capacity),
-                )
-            } as *mut u16;
+            let buffer = reallocate(self.raw.buffer, self.layout(), new_capacity)?;
 
             self.raw.maximum_length = new_capacity;
+            self.raw.buffer = buffer;
         }
 
         Ok(())
@@ -333,8 +326,32 @@ impl NtUnicodeString {
     /// [`new`]: Self::new
     pub fn with_capacity(capacity: u16) -> Self {
         let mut string = Self::new();
-        string.try_reserve(capacity).unwrap();
+        if string.try_reserve(capacity).is_err() {
+            alloc::handle_alloc_error(layout_for_capacity(capacity))
+        }
         string
+    }
+}
+
+fn layout_for_capacity(capacity: u16) -> Layout {
+    Layout::array::<u16>(capacity as usize / mem::size_of::<u16>()).unwrap()
+}
+
+fn allocate(capacity: u16) -> Result<*mut u16> {
+    let buffer = unsafe { alloc::alloc(layout_for_capacity(capacity)) };
+    if buffer.is_null() {
+        Err(NtStringError::InsufficientMemory)
+    } else {
+        Ok(buffer as *mut u16)
+    }
+}
+
+fn reallocate(old_buffer: *mut u16, old_layout: Layout, new_capacity: u16) -> Result<*mut u16> {
+    let buffer = unsafe { alloc::realloc(old_buffer.cast(), old_layout, new_capacity as usize) };
+    if buffer.is_null() {
+        Err(NtStringError::InsufficientMemory)
+    } else {
+        Ok(buffer as *mut u16)
     }
 }
 
